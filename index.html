@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Study Brick">
+<title>Study Brick</title>
+<style>
+:root { --s: min(42.2vw, 68vh); }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  height: 100%; background: #000; overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  -webkit-user-select: none; user-select: none;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+#screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+#clock { display: flex; gap: calc(var(--s) * .085); }
+.panel {
+  position: relative; display: flex; width: var(--s); height: var(--s);
+  border-radius: calc(var(--s) * .08); overflow: hidden; background: #171717;
+  box-shadow: 0 0 calc(var(--s) * .1) rgba(255,255,255,.03);
+  isolation: isolate;
+}
+.panel::after {   /* blended edge shading */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 3;
+  border: 1px solid rgba(255,255,255,.035);
+  box-shadow: inset 0 0 calc(var(--s) * .04) rgba(0,0,0,.4);
+}
+.split {
+  position: absolute; left: 0; right: 0; top: 50%; z-index: 2;
+  height: max(2px, calc(var(--s) * .008)); transform: translateY(-50%);
+  background: rgba(0,0,0,.92);
+}
+.card { position: relative; width: 50%; height: 100%; }
+.half {
+  position: absolute; inset: 0;
+  background: linear-gradient(#191919, #161616);
+}
+.top { clip-path: inset(0 0 50% 0); }
+.bottom { clip-path: inset(50% 0 0 0); }
+.half svg { display: block; width: 100%; height: 100%; }
+.half text { font-size: 98px; font-weight: 500; text-anchor: middle; fill: url(#ink); }
+.shade, .cast { position: absolute; inset: 0; opacity: 0; background: #000; }
+.cast { background: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); }
+#ampm {
+  position: absolute; z-index: 4; left: calc(var(--s) * .065); bottom: calc(var(--s) * .04);
+  color: #d9d9d9; font-weight: 700; font-size: calc(var(--s) * .065);
+}
+#date {
+  position: absolute; color: #8c8c8c; font-weight: 700; font-size: 22px;
+  right: calc(24px + env(safe-area-inset-right));
+  bottom: calc(24px + env(safe-area-inset-bottom));
+}
+#pause {
+  position: absolute; top: calc(50% + var(--s) / 2 + 24px); left: 50%;
+  transform: translateX(-50%); width: 68px; height: 68px; border-radius: 50%;
+  border: 0; background: #171717; color: #e0e0e0;
+  display: flex; align-items: center; justify-content: center;
+}
+#pause[hidden], #date[hidden], #ampm[hidden] { display: none; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ededed"/><stop offset="1" stop-color="#d9d9d9"/>
+  </linearGradient>
+</svg>
+
+<div id="screen">
+  <div id="clock">
+    <div class="panel" id="left"><div class="split"></div><div id="ampm"></div></div>
+    <div class="panel" id="right"><div class="split"></div></div>
+  </div>
+  <button id="pause" aria-label="Pause or resume break" hidden></button>
+  <div id="date"></div>
+</div>
+
+<script>
+// Settings (shorten these to test quickly)
+const STUDY = 60 * 60, BREAK = 5 * 60, MAX_BREAKS = 2, TRIPLE = 3000;
+
+// ---------- Flip cards ----------
+function makeCard(panel, nudge) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const half = side => `<div class="half ${side}">
+    <svg viewBox="0 0 50 100"><text transform="translate(${25 + nudge} 84.5) scale(.7 1)"></text></svg>
+    <div class="shade"></div><div class="cast"></div></div>`;
+  card.innerHTML = half('top') + half('bottom') + half('top') + half('bottom');
+  panel.appendChild(card);
+  const [top, bottom, flapTop, flapBottom] = card.children;
+  let shown = null, frame = 0;
+
+  const digit = (el, d) => el.querySelector('text').textContent = d;
+  const dim = (el, cls, v) => el.querySelector('.' + cls).style.opacity = v;
+
+  function rest(d) {
+    [top, bottom].forEach(el => { digit(el, d); dim(el, 'cast', 0); });
+    flapTop.style.visibility = flapBottom.style.visibility = 'hidden';
+  }
+
+  // Gravity fall, then one small bounce
+  function angle(t) {
+    const land = .82;
+    if (t < land) { const u = t / land; return 180 * (.2 * u + .8 * u * u); }
+    return 180 - 6 * Math.sin(Math.PI * (t - land) / (1 - land));
+  }
+
+  return function set(d) {
+    if (d === shown) return;
+    const old = shown;
+    shown = d;
+    cancelAnimationFrame(frame);
+    if (old === null) return rest(d);
+
+    digit(top, d); digit(bottom, old); digit(flapTop, old); digit(flapBottom, d);
+    let start;
+    const step = time => {
+      start ??= time;
+      const t = Math.min((time - start) / 700, 1);
+      if (t >= 1) return rest(d);
+      const a = angle(t), falling = a < 90 && t < .82, landed = t >= .82;
+      const depth = card.offsetHeight * 2.5;
+
+      flapTop.style.visibility = falling ? 'visible' : 'hidden';
+      flapBottom.style.visibility = falling ? 'hidden' : 'visible';
+      flapTop.style.transform = `perspective(${depth}px) rotateX(${-Math.min(a, 90)}deg)`;
+      flapBottom.style.transform = `perspective(${depth}px) rotateX(${180 - Math.max(a, 90)}deg)`;
+      dim(flapTop, 'shade', .45 * Math.min(a, 90) / 90);
+      dim(flapBottom, 'shade', .35 * (180 - Math.max(a, 90)) / 90);
+      dim(top, 'cast', falling ? .55 * (1 - a / 90) : 0);
+      dim(bottom, 'cast', landed ? 0 : .6 * (a / 180) ** 2);
+      if (landed) digit(bottom, d);
+      frame = requestAnimationFrame(step);
+    };
+    step(performance.now());
+  };
+}
+
+const $ = id => document.getElementById(id);
+const cards = [
+  makeCard($('left'), 3.5), makeCard($('left'), -3.5),
+  makeCard($('right'), 3.5), makeCard($('right'), -3.5)
+];
+
+// ---------- Session (saved, so closing loses nothing) ----------
+const fresh = () => ({ mode: 'idle', studyLeft: STUDY, breakLeft: BREAK, breaks: 0, endsAt: null });
+
+function load(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+  catch { return fallback; }
+}
+function save() {
+  try {
+    localStorage.setItem('session', JSON.stringify(session));
+    localStorage.setItem('taps', JSON.stringify(taps));
+  } catch {}
+}
+
+let session = load('session', fresh());
+let taps = load('taps', []);
+
+const left = now => session.endsAt
+  ? Math.max(0, (session.endsAt - now) / 1000)
+  : (session.mode === 'rest' ? session.breakLeft : session.studyLeft);
+
+function update(now) {
+  if (session.mode === 'rest' && session.endsAt && now >= session.endsAt) {
+    session.mode = 'study';
+    session.endsAt += session.studyLeft * 1000;
+    save();
+  }
+  if (session.mode === 'study' && now >= session.endsAt) {
+    session = fresh();
+    save();
+  }
+}
+
+function tap() {
+  const now = Date.now();
+  taps = taps.filter(t => now - t < TRIPLE);
+  taps.push(now);
+  update(now);
+
+  if (taps.length >= 3) {              // three quick taps = full reset
+    session = fresh();
+    taps = [];
+  } else if (session.mode === 'idle') {
+    session = { ...fresh(), mode: 'study', endsAt: now + STUDY * 1000 };
+  } else if (session.mode === 'study' && session.breaks < MAX_BREAKS) {
+    session.studyLeft = left(now);
+    session.breaks++;
+    session.mode = 'rest';
+    session.breakLeft = BREAK;
+    session.endsAt = now + BREAK * 1000;
+  }
+  save();
+  render();
+}
+
+function togglePause() {
+  const now = Date.now();
+  update(now);
+  if (session.mode !== 'rest') return;
+  if (session.endsAt) { session.breakLeft = left(now); session.endsAt = null; }
+  else session.endsAt = now + session.breakLeft * 1000;
+  save();
+  render();
+}
+
+// ---------- Screen ----------
+const PLAY = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3l15 9-15 9z"/></svg>';
+const PAUSE = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h5v18H5zM14 3h5v18h-5z"/></svg>';
+let icon = '';
+
+function render() {
+  const date = new Date();
+  update(date.getTime());
+  const idle = session.mode === 'idle', resting = session.mode === 'rest';
+  const seconds = Math.ceil(left(date.getTime()));
+  const h = date.getHours(), day = date.getDate();
+  const first = idle ? (h % 12 || 12) : Math.floor(seconds / 60);
+  const second = idle ? date.getMinutes() : seconds % 60;
+
+  [first / 10, first % 10, second / 10, second % 10]
+    .forEach((n, i) => cards[i](Math.floor(n)));
+
+  $('ampm').hidden = !idle;
+  $('ampm').textContent = h < 12 ? 'AM' : 'PM';
+
+  const suffix = [1, 21, 31].includes(day) ? 'st' : [2, 22].includes(day) ? 'nd'
+    : [3, 23].includes(day) ? 'rd' : 'th';
+  $('date').hidden = resting;
+  $('date').textContent = `${date.toLocaleDateString('en-GB', { weekday: 'short' })} ${day}${suffix}`;
+
+  $('pause').hidden = !resting;
+  const next = session.endsAt ? PAUSE : PLAY;
+  if (resting && next !== icon) $('pause').innerHTML = icon = next;
+}
+
+function stayAwake() {
+  navigator.wakeLock?.request('screen').catch(() => {});
+}
+
+$('screen').addEventListener('click', () => { stayAwake(); tap(); });
+$('pause').addEventListener('click', e => { e.stopPropagation(); togglePause(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { stayAwake(); render(); }
+});
+
+stayAwake();
+render();
+setInterval(render, 200);
+
+// A link ending in ?tap counts as one tap (for the NFC shortcut later)
+if (new URLSearchParams(location.search).has('tap')) {
+  history.replaceState(null, '', location.pathname);
+  tap();
+}
+</script>
+</body>
+</html>
