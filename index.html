@@ -81,7 +81,7 @@ html, body {
 
 <script>
 // Settings (shorten these to test quickly)
-const STUDY = 60 * 60, BREAK = 5 * 60, MAX_BREAKS = 2, TRIPLE = 3000;
+const STUDY = 60 * 60, BREAK = 10 * 60, MAX_BREAKS = 2, TRIPLE = 20000;
 
 // ---------- Flip cards ----------
 function makeCard(panel, nudge) {
@@ -252,11 +252,18 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { stayAwake(); render(); }
 });
 
+// Keep older tabs in step with the newest scan
+window.addEventListener('storage', () => {
+  session = load('session', fresh());
+  taps = load('taps', []);
+  render();
+});
+
 stayAwake();
 render();
 setInterval(render, 200);
 
-// A link ending in ?tap counts as one tap (for the NFC shortcut later)
+// A link ending in ?tap counts as one tap (for the NFC shortcut)
 if (new URLSearchParams(location.search).has('tap')) {
   history.replaceState(null, '', location.pathname);
   tap();
